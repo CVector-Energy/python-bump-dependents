@@ -37,12 +37,22 @@ inputs:
   version:
     description: Version to roll out, without a leading `v`.
     required: true
+  token:
+    description: >-
+      A GitHub token with contents and pull-requests write on the dependent repository, used
+      instead of minting one from app-id and app-private-key. Pass one from the CVector token
+      broker (CVector-Energy/meta-software/.github/actions/app-token with `repositories` set to
+      the dependent) so no workflow holds the App's private key.
+    required: false
+    default: ""
   app-id:
-    description: Client ID of a GitHub App installed on the dependent repository.
-    required: true
+    description: Client ID of a GitHub App installed on the dependent repository, when no token is given.
+    required: false
+    default: ""
   app-private-key:
-    description: Private key of that GitHub App.
-    required: true
+    description: Private key of that GitHub App, when no token is given.
+    required: false
+    default: ""
   owner:
     description: Org that owns the dependent. Defaults to the calling repository's owner.
     required: false
@@ -100,6 +110,8 @@ runs:
   steps:
     - name: Create GitHub App token
       id: app
+      # Skipped when the caller passes a token, so the App key is needed only by callers still on it.
+      if: inputs.token == ''
       uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1 # v3.2.0
       with:
         client-id: ${{ inputs.app-id }}
@@ -126,7 +138,7 @@ runs:
       uses: actions/checkout@8e8c483db84b4bee98b60c0593521ed34d9990e8 # v6.0.1
       with:
         repository: ${{ steps.cfg.outputs.repo }}
-        token: ${{ steps.app.outputs.token }}
+        token: ${{ inputs.token || steps.app.outputs.token }}
         # Full history: the bump branch is fetched and extended below, and pushing a new commit on top of it from a shallow clone is not reliably allowed.
         fetch-depth: 0
         persist-credentials: false
@@ -135,7 +147,7 @@ runs:
     - name: Continue the existing bump branch if there is one
       shell: bash
       env:
-        GH_TOKEN: ${{ steps.app.outputs.token }}
+        GH_TOKEN: ${{ inputs.token || steps.app.outputs.token }}
         REPO: ${{ steps.cfg.outputs.repo }}
         BRANCH: ${{ steps.cfg.outputs.branch }}
       run: |
@@ -221,7 +233,7 @@ runs:
       if: steps.relevant.outputs.relevant == 'true'
       shell: bash
       env:
-        GH_TOKEN: ${{ steps.app.outputs.token }}
+        GH_TOKEN: ${{ inputs.token || steps.app.outputs.token }}
         REPO: ${{ steps.cfg.outputs.repo }}
         BRANCH: ${{ steps.cfg.outputs.branch }}
         PACKAGE: ${{ inputs.package }}
@@ -262,7 +274,7 @@ runs:
       if: steps.push.outputs.did_push == 'true'
       shell: bash
       env:
-        GH_TOKEN: ${{ steps.app.outputs.token }}
+        GH_TOKEN: ${{ inputs.token || steps.app.outputs.token }}
         REPO: ${{ steps.cfg.outputs.repo }}
         BRANCH: ${{ steps.cfg.outputs.branch }}
         PACKAGE: ${{ inputs.package }}
