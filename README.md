@@ -31,6 +31,12 @@ on the bump branch — reach for Dependabot first. It is less machinery.
 
 Two steps, because the fan-out is a job matrix and only the caller can declare one.
 
+Each job gets its GitHub token from the CVector token broker, through
+`CVector-Energy/meta-software/.github/actions/app-token`, so no workflow holds the GitHub App's
+private key: an org-wide read token for discovery, and one write token per dependent for the
+bump. Passing `app-id` and `app-private-key` instead, to have the action mint its own token,
+still works.
+
 ```yaml
 name: Bump dependents
 
@@ -41,6 +47,7 @@ on:
 
 permissions:
   contents: read
+  id-token: write # the token broker identifies the workflow by its OIDC token
 
 # Never cancel: two runs racing on the same branch would have the second push rejected as
 # non-fast-forward, and a run cancelled mid-fan-out leaves the consumers it had not reached on
@@ -57,12 +64,17 @@ jobs:
       repositories: ${{ steps.discover.outputs.repositories }}
       has-dependents: ${{ steps.discover.outputs.has-dependents }}
     steps:
-      - uses: CVector-Energy/python-discover-dependents@v1
+      - uses: CVector-Energy/meta-software/.github/actions/app-token@<sha>
+        id: token
+        with:
+          owner: ${{ github.repository_owner }}
+          permission-contents: read
+
+      - uses: CVector-Energy/python-discover-dependents@v1.1.0
         id: discover
         with:
           package: my-package
-          app-id: ${{ vars.APP_ID }}
-          app-private-key: ${{ secrets.APP_PRIVATE_KEY }}
+          token: ${{ steps.token.outputs.token }}
 
   bump:
     needs: discover
@@ -74,13 +86,20 @@ jobs:
       matrix:
         repository: ${{ fromJSON(needs.discover.outputs.repositories) }}
     steps:
-      - uses: CVector-Energy/python-bump-dependents@v1
+      - uses: CVector-Energy/meta-software/.github/actions/app-token@<sha>
+        id: token
+        with:
+          owner: ${{ github.repository_owner }}
+          repositories: ${{ matrix.repository }}
+          permission-contents: write
+          permission-pull-requests: write
+
+      - uses: CVector-Energy/python-bump-dependents@v2.1.0
         with:
           package: my-package
           repository: ${{ matrix.repository }}
           version: ${{ needs.discover.outputs.version }}
-          app-id: ${{ vars.APP_ID }}
-          app-private-key: ${{ secrets.APP_PRIVATE_KEY }}
+          token: ${{ steps.token.outputs.token }}
           reviewer: ${{ github.event.release.author.login || github.actor }}
 ```
 
@@ -104,12 +123,12 @@ steps mid-sequence.
         with:
           role-to-assume: arn:aws:iam::000000000000:role/MyPackage-Bump
           aws-region: us-east-1
-      - uses: CVector-Energy/python-discover-dependents@v1
+      # ... the app-token step from the example above ...
+      - uses: CVector-Energy/python-discover-dependents@v1.1.0
         id: discover
         with:
           package: my-package
-          app-id: ${{ vars.APP_ID }}
-          app-private-key: ${{ secrets.APP_PRIVATE_KEY }}
+          token: ${{ steps.token.outputs.token }}
           wait-command: |
             aws codeartifact describe-package-version \
               --domain my-domain --domain-owner 000000000000 \
@@ -118,7 +137,7 @@ steps mid-sequence.
 ```
 
 ```yaml
-      - uses: CVector-Energy/python-bump-dependents@v1
+      - uses: CVector-Energy/python-bump-dependents@v2.1.0
         with:
           # ...
           pre-lock-command: |
@@ -141,8 +160,9 @@ statically — which runs third-party code in the same job that holds the regist
 | `package` | yes | | Package name as it appears in the dependent's `pyproject.toml`. |
 | `repository` | yes | | Bare name of the dependent to bump. |
 | `version` | yes | | Version to roll out, no leading `v`. |
-| `app-id` | yes | | Client ID of a GitHub App installed on the dependent. |
-| `app-private-key` | yes | | Private key of that app. |
+| `token` | one of | | A token with contents and pull-requests write on the dependent. Used instead of minting one from the app. |
+| `app-id` | one of | | Client ID of a GitHub App installed on the dependent, when no `token` is given. |
+| `app-private-key` | one of | | Private key of that app, when no `token` is given. |
 | `owner` | no | calling repo's owner | Org that owns the dependent. |
 | `branch` | no | `deps/<package>` | Branch to raise the PR from. |
 | `committer-name` | no | `github-actions[bot]` | Commit author name. |
@@ -220,7 +240,7 @@ The rest of the Python release pipeline these actions are built for:
 Built on:
 
 - [`actions/create-github-app-token`](https://github.com/actions/create-github-app-token) —
-  mints the org-read token for discovery and the per-repository write tokens for the bumps.
+  mints the per-repository write token when the action is given an app key instead of a token.
 - [`astral-sh/setup-uv`](https://github.com/astral-sh/setup-uv) and
   [uv](https://github.com/astral-sh/uv) — the resolver behind the relock.
 
